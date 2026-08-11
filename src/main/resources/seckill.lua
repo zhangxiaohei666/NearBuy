@@ -21,7 +21,6 @@ redis.call('incrby', voucherStock, -1)
 redis.call('sadd', voucherOrder , userId)
 --0 - 抢购成功
 
---发送消息到队列中
-redis.call('xadd', 'stream.order', '*', 'userId', userId, 'voucherId', voucherId, 'id', orderId)
+--消息发送已移至Java端（RabbitMQ），Lua只负责校验和扣库存
 
 return 0
