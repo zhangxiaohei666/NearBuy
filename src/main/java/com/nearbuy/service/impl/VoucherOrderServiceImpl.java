@@ -7,6 +7,7 @@ import com.nearbuy.dto.Result;
 import com.nearbuy.dto.UserDTO;
 import com.nearbuy.entity.VoucherOrder;
 import com.nearbuy.mapper.VoucherOrderMapper;
+import com.nearbuy.mq.OrderClosePublisher;
 import com.nearbuy.service.ISeckillVoucherService;
 import com.nearbuy.service.IVoucherOrderService;
 import com.nearbuy.utils.RedisIdWorker;
@@ -19,10 +20,12 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.aop.framework.AopContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import javax.annotation.Resource;
 import java.util.ArrayList;
@@ -73,6 +76,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     /** RabbitMQ配置，用于注册待确认订单（发送确认失败时的补偿依据） */
     @Autowired
     private RabbitMQConfig rabbitMQConfig;
+
+    /** 关单延时消息发布器 */
+    @Autowired
+    private OrderClosePublisher orderClosePublisher;
 
     /**
      * Lua脚本加载 - 用于秒杀下单的原子操作
@@ -180,9 +187,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
      * 处理单个订单 - 由RabbitMQ消费者调用
      *
      * 工作流程：
-     * 1. 根据userId获取分布式锁（防止同一用户并发下单）
+     * 1. 根据userId+voucherId获取分布式锁（券级粒度，防止同一用户并发重复消费同一条消息，
+     *    同时不阻塞同一用户抢购不同券）
      * 2. 获取锁成功则经AOP代理调用creatVoucherOrder（保证事务生效）
-     * 3. 创建订单异常向上抛出，由消费者触发nack进死信队列
+     * 3. 抢锁失败或创建订单异常向上抛出，由消费者重试，重试耗尽nack进死信队列，绝不静默丢单
      * 4. finally块中释放锁
      *
      * @param take 订单对象
@@ -190,7 +198,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Override
     public void handleVoucherOrder(VoucherOrder take) {
         Long userId = take.getUserId();
-        RLock simpleRedisLock = redissonClient.getLock("order:" + userId);
+        // 锁粒度细化到券级：同一用户抢不同券互不阻塞，只防同一条消息的并发重复消费
+        RLock simpleRedisLock = redissonClient.getLock("order:" + userId + ":" + take.getVoucherId());
 
         boolean tryLock = false;
         try {
@@ -202,8 +211,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
 
         if (!tryLock) {
-            log.error("不能重复下单，userId: {}", userId);
-            return;
+            // 抢锁失败只是临时状态，不能静默return（会被消费者ACK导致丢单），
+            // 抛异常触发消费者重试，重试耗尽进死信队列人工排查
+            log.warn("获取分布式锁失败，稍后重试，userId: {}, voucherId: {}", userId, take.getVoucherId());
+            throw new RuntimeException("获取分布式锁失败，userId: " + userId);
         }
 
         try {
@@ -251,9 +262,52 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             return;
         }
 
-        // 3. 创建订单
-        save(voucherOrder);
+        // 3. 创建订单（显式设置未支付状态，支付模块依赖该状态判断可支付）
+        voucherOrder.setStatus(1);
+        try {
+            save(voucherOrder);
+        } catch (DuplicateKeyException e) {
+            // 唯一索引uk_user_voucher兜底：极端并发竞态下的重复插入，
+            // 属于预期内的幂等场景，手动标记回滚（撤销已执行的库存扣减）后正常返回，
+            // 避免抛异常被消费者误判为失败而重试进死信队列
+            log.warn("一人一单唯一索引拦截，幂等跳过，userId: {}, voucherId: {}", userId, voucherId);
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            return;
+        }
         log.info("订单创建成功，orderId: {}", voucherOrder.getId());
+
+        // 4. 发送关单延时消息，15分钟未支付自动关闭并归还Redis预扣库存
+        orderClosePublisher.sendCloseDelayMessage(voucherOrder.getId(), 1);
+    }
+
+    /**
+     * 超时关单（事务方法）
+     *
+     * 工作流程：
+     * 1. 条件更新订单 未支付->已取消，已支付/已核销的订单不受影响
+     * 2. 关单成功则归还Redis预扣库存并移除一人一单标记，用户可重新抢购
+     *
+     * @param orderId 订单id
+     * @return true 实际执行了关单，false 订单无需关闭
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean closeIfUnpaid(Long orderId) {
+        VoucherOrder order = getById(orderId);
+        if (order == null) {
+            return false;
+        }
+        boolean closed = lambdaUpdate()
+                .eq(VoucherOrder::getId, orderId)
+                .eq(VoucherOrder::getStatus, 1)
+                .set(VoucherOrder::getStatus, 4)
+                .update();
+        if (closed) {
+            // 归还Redis预扣的库存和一人一单标记
+            rollbackRedisState(order.getVoucherId(), order.getUserId());
+            log.info("券订单超时关闭，orderId: {}, voucherId: {}", orderId, order.getVoucherId());
+        }
+        return closed;
     }
 
 }

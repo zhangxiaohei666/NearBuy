@@ -14,7 +14,7 @@ public class RedissonConfig {
 
         //配置
         Config config = new Config();
-        config.useSingleServer().setAddress("redis://192.168.10.100:6379").setPassword("011333");
+        config.useSingleServer().setAddress("redis://192.168.10.132:6379").setPassword("123456");
 
         //创建redissonClient对象
         return Redisson.create(config);

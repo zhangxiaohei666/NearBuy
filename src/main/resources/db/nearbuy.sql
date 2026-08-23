@@ -1281,4 +1281,145 @@ CREATE TABLE `tb_voucher_order`  (
 -- Records of tb_voucher_order
 -- ----------------------------
 
+-- ----------------------------
+-- 商品与支付模块扩展（新增）
+-- ----------------------------
+
+-- tb_user 增加余额列（单位分），现有行自动填充默认值
+ALTER TABLE `tb_user` ADD COLUMN `balance` bigint NOT NULL DEFAULT 1000000 COMMENT '账户余额，单位分';
+
+-- 券订单按用户+状态查询索引
+ALTER TABLE `tb_voucher_order` ADD INDEX `idx_user_status` (`user_id`, `status`);
+
+-- 券订单一人一单唯一索引（MQ重复投递/并发竞态的最终兜底，配合count幂等快路径使用）
+ALTER TABLE `tb_voucher_order` ADD UNIQUE INDEX `uk_user_voucher` (`user_id`, `voucher_id`);
+
+-- ----------------------------
+-- Table structure for tb_payment_record
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_payment_record`;
+CREATE TABLE `tb_payment_record`  (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_id` bigint(20) NOT NULL COMMENT '订单id',
+  `order_type` tinyint(1) UNSIGNED NOT NULL COMMENT '订单类型 1券订单 2商品订单',
+  `user_id` bigint(20) UNSIGNED NOT NULL COMMENT '用户id',
+  `pay_type` tinyint(1) UNSIGNED NOT NULL COMMENT '支付方式 1余额 2支付宝 3微信',
+  `pay_value` bigint NOT NULL COMMENT '支付金额，单位分',
+  `trade_no` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '第三方支付流水号',
+  `status` tinyint(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT '0待支付 1已支付 2已退款',
+  `pay_time` timestamp NULL DEFAULT NULL COMMENT '支付完成时间',
+  `notify_time` timestamp NULL DEFAULT NULL COMMENT '支付宝异步通知时间（真实支付时记录，便于对账）',
+  `reconcile_status` tinyint(1) NULL DEFAULT 0 COMMENT '对账状态 0未对账 1已对平 2有差异',
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE INDEX `uk_order`(`order_id`, `order_type`) USING BTREE,
+  INDEX `idx_user_id`(`user_id`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = '统一支付记录表' ROW_FORMAT = Compact;
+
+-- ----------------------------
+-- Table structure for tb_product
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_product`;
+CREATE TABLE `tb_product`  (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `shop_id` bigint(20) UNSIGNED NOT NULL COMMENT '所属店铺id',
+  `name` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL COMMENT '商品名称',
+  `sub_title` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '副标题',
+  `price` bigint NOT NULL COMMENT '价格，单位分',
+  `stock` int NOT NULL DEFAULT 0 COMMENT '库存',
+  `category` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '分类（美食/饮品/甜点等）',
+  `images` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '图片URL，逗号分隔',
+  `status` tinyint(1) UNSIGNED NOT NULL DEFAULT 1 COMMENT '1上架 0下架',
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_shop_status`(`shop_id`, `status`) USING BTREE,
+  INDEX `idx_category`(`category`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = '商品表' ROW_FORMAT = Compact;
+
+-- ----------------------------
+-- Table structure for tb_product_order
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_product_order`;
+CREATE TABLE `tb_product_order`  (
+  `id` bigint(20) NOT NULL COMMENT '主键（RedisIdWorker生成）',
+  `user_id` bigint(20) UNSIGNED NOT NULL COMMENT '下单用户id',
+  `shop_id` bigint(20) UNSIGNED NOT NULL COMMENT '店铺id',
+  `total_amount` bigint NOT NULL COMMENT '订单总金额，单位分（下单时快照）',
+  `status` tinyint(1) UNSIGNED NOT NULL DEFAULT 1 COMMENT '1未支付 2已支付 3已送达 4已取消 5退款中 6已退款',
+  `address` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '配送地址',
+  `contact_phone` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '联系电话',
+  `remark` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL DEFAULT NULL COMMENT '订单备注',
+  `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '下单时间',
+  `pay_time` timestamp NULL DEFAULT NULL COMMENT '支付时间',
+  `deliver_time` timestamp NULL DEFAULT NULL COMMENT '送达时间',
+  `refund_time` timestamp NULL DEFAULT NULL COMMENT '退款时间',
+  `update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_user_status`(`user_id`, `status`) USING BTREE,
+  INDEX `idx_shop_id`(`shop_id`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = '商品订单主表' ROW_FORMAT = Compact;
+
+-- ----------------------------
+-- Table structure for tb_order_item
+-- ----------------------------
+DROP TABLE IF EXISTS `tb_order_item`;
+CREATE TABLE `tb_order_item`  (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `order_id` bigint(20) NOT NULL COMMENT '订单id',
+  `product_id` bigint(20) UNSIGNED NOT NULL COMMENT '商品id',
+  `product_name` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL COMMENT '商品名快照',
+  `price` bigint NOT NULL COMMENT '成交单价快照，单位分',
+  `quantity` int UNSIGNED NOT NULL DEFAULT 1 COMMENT '数量',
+  PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_order_id`(`order_id`) USING BTREE
+) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = '订单明细表' ROW_FORMAT = Compact;
+
+-- ----------------------------
+-- Records of tb_product（14家店铺 x 3个商品，图片后置为公网占位图）
+-- ----------------------------
+INSERT INTO tb_product (shop_id, name, sub_title, price, stock, category, images, status) VALUES
+(1, '港式丝袜奶茶', '现拉茶底，香滑浓郁', 1500, 100, '饮品', 'https://picsum.photos/seed/nb1/400/300', 1),
+(1, '菠萝油套餐', '现烤菠萝包+冻奶茶', 2800, 60, '美食', 'https://picsum.photos/seed/nb2/400/300', 1),
+(1, '干炒牛河', '镬气十足，分量满满', 3200, 50, '美食', 'https://picsum.photos/seed/nb3/400/300', 1),
+(2, '炭火烤肉双人餐', '五花肉+牛肉+蘸料拼盘', 12800, 30, '美食', 'https://picsum.photos/seed/nb4/400/300', 1),
+(2, '手切鲜羊肉', '现切现涮，鲜嫩不膻', 6800, 40, '美食', 'https://picsum.photos/seed/nb5/400/300', 1),
+(2, '老北京酸梅汤', '古法熬制，冰镇畅饮', 1200, 150, '饮品', 'https://picsum.photos/seed/nb6/400/300', 1),
+(3, '蛋黄鸡翅', '招牌必点，外酥里嫩', 3200, 80, '美食', 'https://picsum.photos/seed/nb7/400/300', 1),
+(3, '糖醋里脊', '酸甜开胃，经典杭帮味', 3500, 80, '美食', 'https://picsum.photos/seed/nb8/400/300', 1),
+(3, '双人特惠套餐', '三菜一汤，米饭管够', 7900, 40, '美食', 'https://picsum.photos/seed/nb9/400/300', 1),
+(4, '冬阴功海鲜汤', '酸辣开胃，大虾满满', 5800, 50, '美食', 'https://picsum.photos/seed/nb10/400/300', 1),
+(4, '咖喱牛腩饭', '浓郁咖喱，配香米饭', 4800, 60, '美食', 'https://picsum.photos/seed/nb11/400/300', 1),
+(4, '香茅柠檬茶', '东南亚风味特调', 2200, 100, '饮品', 'https://picsum.photos/seed/nb12/400/300', 1),
+(5, '番茄鸳鸯锅底', '经典双拼，涮啥都香', 5800, 100, '美食', 'https://picsum.photos/seed/nb13/400/300', 1),
+(5, '精品肥牛卷', '雪花纹理，入口即化', 6200, 80, '美食', 'https://picsum.photos/seed/nb14/400/300', 1),
+(5, '火锅四人套餐', '锅底+8荤8素+饮品', 26800, 20, '美食', 'https://picsum.photos/seed/nb15/400/300', 1),
+(6, '铜锅涮羊肉双人餐', '手切羊肉+蔬菜拼盘', 11800, 30, '美食', 'https://picsum.photos/seed/nb16/400/300', 1),
+(6, '现炸辣椒油', '香而不辣，涮锅灵魂', 800, 200, '美食', 'https://picsum.photos/seed/nb17/400/300', 1),
+(6, '芝麻烧饼', '现烤出炉，外酥里软', 1000, 120, '美食', 'https://picsum.photos/seed/nb18/400/300', 1),
+(7, '招牌烤鱼(湄公鱼)', '香辣入味，配时蔬打底', 7800, 50, '美食', 'https://picsum.photos/seed/nb19/400/300', 1),
+(7, '蒜蓉烤虾', '鲜活大虾，蒜香四溢', 5600, 60, '美食', 'https://picsum.photos/seed/nb20/400/300', 1),
+(7, '冰粉', '手搓冰粉，解辣神器', 1200, 150, '甜品', 'https://picsum.photos/seed/nb21/400/300', 1),
+(8, '三文鱼刺身拼盘', '厚切12片，空运直达', 8800, 40, '美食', 'https://picsum.photos/seed/nb22/400/300', 1),
+(8, '鳗鱼饭', '蒲烧鳗鱼，酱汁浓郁', 4800, 60, '美食', 'https://picsum.photos/seed/nb23/400/300', 1),
+(8, '寿司双人套餐', '握寿司12贯+味噌汤', 9900, 30, '美食', 'https://picsum.photos/seed/nb24/400/300', 1),
+(9, '羊蝎子火锅双人餐', '秘制汤底，肉烂脱骨', 10800, 30, '美食', 'https://picsum.photos/seed/nb25/400/300', 1),
+(9, '炭烤牛仔排', '炭火现烤，肉汁丰盈', 8800, 40, '美食', 'https://picsum.photos/seed/nb26/400/300', 1),
+(9, '羊杂汤', '浓白汤底，暖胃驱寒', 2200, 80, '美食', 'https://picsum.photos/seed/nb27/400/300', 1),
+(10, '下午场欢唱3小时', '小中包任选，含茶水', 5800, 20, 'KTV', 'https://picsum.photos/seed/nb28/400/300', 1),
+(10, '黄金晚场4小时', '音响升级，含果盘', 12800, 15, 'KTV', 'https://picsum.photos/seed/nb29/400/300', 1),
+(10, '酒水畅饮套餐', '啤酒饮料不限量', 9900, 25, 'KTV', 'https://picsum.photos/seed/nb30/400/300', 1),
+(11, '情侣小包2小时', '私密空间，氛围灯效', 4800, 20, 'KTV', 'https://picsum.photos/seed/nb31/400/300', 1),
+(11, '生日派对大包', '可容纳15人，含布置', 18800, 10, 'KTV', 'https://picsum.photos/seed/nb32/400/300', 1),
+(11, '零食饮料拼盘', '追剧欢唱必备', 3800, 50, 'KTV', 'https://picsum.photos/seed/nb33/400/300', 1),
+(12, '轻奢中包3小时', '进口音响，智能点歌', 8800, 20, 'KTV', 'https://picsum.photos/seed/nb34/400/300', 1),
+(12, '鸡尾酒畅饮套餐', '调酒师现调，6款任选', 12800, 15, 'KTV', 'https://picsum.photos/seed/nb35/400/300', 1),
+(12, '果盘小食组合', '鲜切果盘+网红小食', 4800, 40, 'KTV', 'https://picsum.photos/seed/nb36/400/300', 1),
+(13, '学生特惠下午场', '凭学生证，3小时欢唱', 3900, 30, 'KTV', 'https://picsum.photos/seed/nb37/400/300', 1),
+(13, '家庭欢聚套餐', '大包4小时+果盘茶水', 13800, 15, 'KTV', 'https://picsum.photos/seed/nb38/400/300', 1),
+(13, '夜猫通宵场', '23点开场至次日6点', 15800, 10, 'KTV', 'https://picsum.photos/seed/nb39/400/300', 1),
+(14, '商务宴请豪华包', '30人大包，独立卫浴', 28800, 8, 'KTV', 'https://picsum.photos/seed/nb40/400/300', 1),
+(14, '工作日午市特惠', '周一至五，2小时欢唱', 2900, 40, 'KTV', 'https://picsum.photos/seed/nb41/400/300', 1),
+(14, '网红饮品套餐', '6杯任选，颜值在线', 4800, 50, 'KTV', 'https://picsum.photos/seed/nb42/400/300', 1);
+
 SET FOREIGN_KEY_CHECKS = 1;

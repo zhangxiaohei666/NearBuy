@@ -9,9 +9,9 @@ spring:
     username: root
     password: 123456
   redis:
-    host: 192.168.10.100
+    host: 192.168.10.132
     port: 6379
-    password: "011333"
+    password: "123456"
     lettuce:
       pool:
         max-active: 10
@@ -21,7 +21,7 @@ spring:
   jackson:
     default-property-inclusion: non_null # JSON处理时忽略非空字段
   rabbitmq:
-    host: 192.168.10.100
+    host: 192.168.10.132
     port: 5672
     username: itheima
     password: "123321"
@@ -45,3 +45,12 @@ mybatis-plus:
 logging:
   level:
     com.nearbuy: info
+# ==================== 支付宝支付配置（学习阶段使用沙箱） ====================
+alipay:
+  app-id: 9021000167616152          # 应用 ID（沙箱环境，绑定的商户 PID：2088721109495987）
+  private-key: YOUR_ALIPAY_PRIVATE_KEY  # 商户私钥（沙箱，不要提交到 Git！）
+  alipay-public-key: YOUR_ALIPAY_PUBLIC_KEY  # 支付宝公钥（沙箱）
+  gateway-url: https://openapi-sandbox.dl.alipaydev.com/gateway.do  # 沙箱网关地址；正式环境改为 https://openapi.alipay.com/gateway.do
+  notify-url: https://YOUR_PUBLIC_DOMAIN/payment/alipay/notify  # 异步通知地址（服务器到服务器，必须可公网访问，路径须与 PaymentController 一致）
+  return-url: https://YOUR_PUBLIC_DOMAIN/pay/result  # 同步跳转地址（用户支付成功后浏览器跳回）
+  sign-type: RSA2  # 签名算法：RSA2

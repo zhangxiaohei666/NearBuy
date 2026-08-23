@@ -20,4 +20,8 @@ public class RedisConstants {
     public static final String FEED_KEY = "feed:";
     public static final String SHOP_GEO_KEY = "shop:geo:";
     public static final String USER_SIGN_KEY = "sign:";
+
+    /** 下单幂等token：key后拼token，value为领取者userId，每个结算页独立一份，可多个并存 */
+    public static final String ORDER_TOKEN_KEY = "order:token:";
+    public static final Long ORDER_TOKEN_TTL = 15L;
 }

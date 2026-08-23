@@ -31,3 +31,16 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### 敏感与本地调试文件 ###
+# 支付宝密钥硬编码的调试类与生成页面，不得入库
+cp.txt
+QueryTrade.java
+QueryTrade.class
+alipay_pay.html
+# 本地调试/测试脚本（含内网穿透 token 等）
+*.ps1
+*.bat
+check_order.sql
+tmp_product_query.sql
+redis_restore_seckill.txt

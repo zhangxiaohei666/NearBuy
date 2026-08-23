@@ -52,6 +52,23 @@ public class RabbitMQConfig {
     public static final String DLX_QUEUE = "seckill.order.dlx.queue";
     public static final String DLX_ROUTING_KEY = "seckill.order.dlx";
 
+    /** 关单延时队列三件套（独立于秒杀死信链路）：
+     * 消息先进延时队列（无消费者），TTL 到期后按死信参数转发到关单交换机 -> 关单队列 */
+    public static final String ORDER_DELAY_QUEUE = "order.delay.queue";
+    public static final String ORDER_CLOSE_EXCHANGE = "order.close.exchange";
+    public static final String ORDER_CLOSE_QUEUE = "order.close.queue";
+    public static final String ORDER_CLOSE_ROUTING_KEY = "order.close";
+
+    /** 未支付订单自动关单时长：15分钟 */
+    public static final int ORDER_CLOSE_TTL_MILLIS = 15 * 60 * 1000;
+
+    /** 支付宝异步通知解耦队列三件套：
+     * notify 接口验签后把通知参数丢进队列"快进快出"，由消费端慢慢处理订单状态流转，
+     * 避免回调处理耗时导致支付宝判定超时重推 */
+    public static final String PAY_CALLBACK_EXCHANGE = "pay.callback.exchange";
+    public static final String PAY_CALLBACK_QUEUE = "pay.callback.queue";
+    public static final String PAY_CALLBACK_ROUTING_KEY = "pay.callback";
+
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
 
@@ -108,6 +125,53 @@ public class RabbitMQConfig {
     @Bean
     public Binding dlxBinding() {
         return BindingBuilder.bind(dlxQueue()).to(dlxExchange()).with(DLX_ROUTING_KEY);
+    }
+
+    // ==================== 关单延时队列（TTL + 死信转发，无需 delay 插件） ====================
+
+    /**
+     * 延时队列：只负责让消息"睡"15分钟，无消费者。
+     * TTL 到期后消息变死信，按 x-dead-letter-* 参数转发到关单交换机
+     */
+    @Bean
+    public Queue orderDelayQueue() {
+        return QueueBuilder.durable(ORDER_DELAY_QUEUE)
+                .withArgument("x-message-ttl", ORDER_CLOSE_TTL_MILLIS)
+                .withArgument("x-dead-letter-exchange", ORDER_CLOSE_EXCHANGE)
+                .withArgument("x-dead-letter-routing-key", ORDER_CLOSE_ROUTING_KEY)
+                .build();
+    }
+
+    @Bean
+    public DirectExchange orderCloseExchange() {
+        return new DirectExchange(ORDER_CLOSE_EXCHANGE, true, false);
+    }
+
+    @Bean
+    public Queue orderCloseQueue() {
+        return QueueBuilder.durable(ORDER_CLOSE_QUEUE).build();
+    }
+
+    @Bean
+    public Binding orderCloseBinding() {
+        return BindingBuilder.bind(orderCloseQueue()).to(orderCloseExchange()).with(ORDER_CLOSE_ROUTING_KEY);
+    }
+
+    // ==================== 支付宝支付回调解耦队列 ====================
+
+    @Bean
+    public DirectExchange payCallbackExchange() {
+        return new DirectExchange(PAY_CALLBACK_EXCHANGE, true, false);
+    }
+
+    @Bean
+    public Queue payCallbackQueue() {
+        return QueueBuilder.durable(PAY_CALLBACK_QUEUE).build();
+    }
+
+    @Bean
+    public Binding payCallbackBinding() {
+        return BindingBuilder.bind(payCallbackQueue()).to(payCallbackExchange()).with(PAY_CALLBACK_ROUTING_KEY);
     }
 
     /**
